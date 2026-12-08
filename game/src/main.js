@@ -1,403 +1,474 @@
-// Harbour Lights Cup — the game loop. Wires input, players, the ball
-// and the match together: each frame the match clock ticks, the human
-// drives one player, the AI drives the rest, the ball is caught,
-// passed, shot and checked against the lines, and the pitch, the
-// players and the scoreboard are drawn. ?demo=1 lets the AI drive
-// both sides (attract mode); ?shot= stages a screenshot scene.
-import { CANVAS_HEIGHT, CANVAS_WIDTH, PHYSICS, PITCH, TEAMS } from './config.js';
-import { clamp, createSeededRandom } from './random.js';
-import { createInput } from './input.js';
-import { createBall, kickBall, updateBall } from './ball.js';
+// Harbour Lights Cup — the game loop. Wires input, players, the ball and
+// the match together: each frame the clock ticks, the human drives one
+// player, the AI drives the rest, the ball is trapped, passed, shot and
+// checked against the lines, and the pitch, the players and the scoreboard
+// are drawn. ?demo=1 lets the AI drive both sides (attract mode), and
+// window.HLC exposes a small debug API the screenshot run uses.
+
+import { BALL, CANVAS, CENTRE, HALF_SECONDS, PITCH, PLAYER, ROLES, TEAMS } from './config.js';
+import { makeRng } from './rng.js';
+import { makeAudio } from './audio.js';
+import { makeInput } from './input.js';
+import { isLoose, kick, makeBall, placeBall, speedOf, stepBall } from './ball.js';
 import {
-  applyCarrierDecision,
-  buildSquad,
-  carrierDecision,
-  choosePassTarget,
-  drivePlayer,
-  nearestOutfielder,
-  nearestPlayer,
-  updateGoalkeeper,
-  updateOutfieldAI,
-} from './players.js';
+  carrierDecision, chaseTarget, choosePassTarget, dribbleTarget, markSpot,
+  steer, supportSpot, wantsShot,
+} from './team.js';
+import { keeperDistribution, keeperSteer } from './keeper.js';
 import {
-  checkBallOutOfPlay,
-  createMatch,
-  matchClockText,
-  matchMinutes,
-  placeKickoff,
-  startMatch,
-  updateMatchClock,
-  updateMatchPhase,
+  advancePhase, attackDir, beginMatch, clockText, goalAttackedBy, lineOutcome,
+  lineUpKickoff, lineUpRestart, makeMatch, matchMinutes, resultText, scoreGoal, tickClock,
 } from './match.js';
-import { buildCrowd, drawPitch } from './pitch.js';
-import {
-  drawBanner,
-  drawControlsHint,
-  drawEventFeed,
-  drawFullTimeScreen,
-  drawPausedScreen,
-  drawScoreboard,
-  drawStaminaBar,
-  drawTitleScreen,
-} from './render.js';
-import { createSound } from './sound.js';
-import { applyScreenshotScene } from './shots.js';
+import { drawGame } from './render.js';
 
 const params = new URLSearchParams(window.location.search);
-const seed = Number(params.get('seed') || '7');
-const rng = createSeededRandom(seed);
-const demoMode = params.get('demo') === '1';
-const shotScene = params.get('shot');
+const rng = makeRng(Number(params.get('seed') || '7'));
+const demoParam = params.get('demo') === '1';
 const fastClock = params.get('fast') === '1';
 
 const canvas = document.getElementById('game');
 const ctx = canvas.getContext('2d');
-canvas.width = CANVAS_WIDTH;
-canvas.height = CANVAS_HEIGHT;
+canvas.width = CANVAS.w;
+canvas.height = CANVAS.h;
 
-const input = createInput(canvas);
-const sound = createSound();
-const crowd = buildCrowd(rng, CANVAS_WIDTH, CANVAS_HEIGHT);
+const input = makeInput(canvas);
+const audio = makeAudio();
 
-const match = createMatch();
-const squads = {
-  home: buildSquad('home', true),
-  away: buildSquad('away', false),
-};
-const ball = createBall(PITCH.x + PITCH.width / 2, PITCH.y + PITCH.height / 2);
+const match = makeMatch();
+const ball = makeBall(CENTRE.x, CENTRE.y);
 
-let controlled = squads.home[4];
+function makeSquad(teamKey) {
+  return ROLES.map((r) => ({
+    team: teamKey,
+    role: r.role,
+    number: r.number,
+    x: CENTRE.x,
+    y: CENTRE.y,
+    vx: 0,
+    vy: 0,
+    facing: 0,
+    stamina: PLAYER.staminaMax,
+    sprinting: false,
+    kickTimer: 0,
+    decideTimer: 0,
+    decision: 'dribble',
+    passTarget: null,
+    attackDir: 1,
+    goalX: PITCH.x + PITCH.w,
+    goalDir: 1,
+    homeX: CENTRE.x,
+    homeY: CENTRE.y,
+    diving: false,
+  }));
+}
+
+const squads = { harbour: makeSquad('harbour'), dockside: makeSquad('dockside') };
+
+let controlled = squads.harbour[3];
+let demo = demoParam;
 let paused = false;
 let time = 0;
-let lastTimestamp = performance.now();
-let previousPhase = match.phase;
+let lastTs = performance.now();
+let prevPhase = match.phase;
 let frames = 0;
+let particles = [];
 
-function homeAttacksRight() {
-  return match.half === 1;
+function allPlayers() {
+  return [...squads.harbour, ...squads.dockside];
 }
 
-function attacksRightFor(teamKey) {
-  const homeRight = homeAttacksRight();
-  return teamKey === 'home' ? homeRight : !homeRight;
+function goalXFor(teamKey) {
+  return goalAttackedBy(teamKey, match.half);
 }
 
-function switchControlToNearest() {
-  const next = nearestOutfielder(squads.home, ball.x, ball.y);
-  if (next) controlled = next;
-}
-
-function playerHasBall(player) {
-  const dist = Math.hypot(player.x - ball.x, player.y - ball.y);
-  return dist < PHYSICS.controlRadius && ball.z < 40;
-}
-
-function trapBallToPlayer(player) {
-  // A slow ball at a player's feet sticks and follows them. The ball
-  // is kept inside the pitch while trapped: a carrier can never push
-  // it over a line just by running at it.
-  const dist = Math.hypot(player.x - ball.x, player.y - ball.y);
-  if (dist < PHYSICS.controlRadius && ball.z < 40 && Math.hypot(ball.vx, ball.vy) < 240) {
-    ball.vx = player.vx * 0.9;
-    ball.vy = player.vy * 0.9;
-    ball.x = clamp(player.x + Math.cos(player.facing) * 18, PITCH.x, PITCH.x + PITCH.width);
-    ball.y = clamp(player.y + Math.sin(player.facing) * 18, PITCH.y, PITCH.y + PITCH.height);
-    return true;
-  }
-  return false;
-}
-
-function tryTackle(player, opponents) {
-  // A defender close to the carrier knocks the ball loose.
-  for (const opponent of opponents) {
-    const dist = Math.hypot(player.x - opponent.x, player.y - opponent.y);
-    if (dist < PHYSICS.tackleRadius && ball.lastTouch === opponent.team) {
-      const angle = Math.atan2(ball.y - opponent.y, ball.x - opponent.x) + (rng() - 0.5) * 1.6;
-      kickBall(ball, angle, 190, 0, player.team);
-      ball.lastTouch = player.team;
-      sound.kick();
-      return true;
+function nearestOutfielder(team, x, y) {
+  let best = null;
+  let bestD = Infinity;
+  for (const p of squads[team]) {
+    if (p.role === 'GK') continue;
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
     }
   }
-  return false;
+  return best;
 }
 
-function humanPass() {
-  const target = choosePassTarget(controlled, squads.home, ball, homeAttacksRight());
-  if (target) {
-    const angle = Math.atan2(target.y - controlled.y, target.x - controlled.x);
-    kickBall(ball, angle, PHYSICS.passSpeed, 0, 'home');
-    sound.pass();
+function carrier() {
+  return ball.owner;
+}
+
+function hasBall(p) {
+  return ball.owner === p;
+}
+
+// A loose ball at a player's feet sticks: the carrier dribbles it,
+// nudged ahead in the direction they face.
+function trapBall() {
+  if (ball.owner) {
+    const p = ball.owner;
+    ball.x = p.x + Math.cos(p.facing) * BALL.dribbleGap;
+    ball.y = p.y + Math.sin(p.facing) * BALL.dribbleGap;
+    ball.vx = p.vx * 0.9;
+    ball.vy = p.vy * 0.9;
+    ball.x = Math.max(PITCH.x, Math.min(PITCH.x + PITCH.w, ball.x));
+    ball.y = Math.max(PITCH.y, Math.min(PITCH.y + PITCH.h, ball.y));
+    return;
+  }
+  if (!isLoose(ball)) return;
+  let best = null;
+  let bestD = Infinity;
+  for (const p of allPlayers()) {
+    const d = Math.hypot(p.x - ball.x, p.y - ball.y);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  if (best && bestD < PLAYER.controlRange + 8) {
+    ball.owner = best;
+    best.facing = Math.atan2(ball.y - best.y, ball.x - best.x);
   }
 }
 
-function humanShoot() {
-  const goalX = homeAttacksRight() ? PITCH.x + PITCH.width : PITCH.x;
-  const aimY = PITCH.y + PITCH.height / 2 + (rng() - 0.5) * 110;
-  const angle = Math.atan2(aimY - controlled.y, goalX - controlled.x);
-  ball.x = controlled.x + Math.cos(angle) * 22;
-  ball.y = controlled.y + Math.sin(angle) * 22;
-  kickBall(ball, angle, PHYSICS.shotSpeed, PHYSICS.shotLift, 'home');
-  sound.kick();
+function tryTackles(dt) {
+  const c = carrier();
+  if (!c) return;
+  const foes = c.team === 'harbour' ? squads.dockside : squads.harbour;
+  for (const f of foes) {
+    if (f.kickTimer > 0) continue;
+    const d = Math.hypot(f.x - c.x, f.y - c.y);
+    if (d < PLAYER.tackleRange) {
+      f.kickTimer = PLAYER.kickCooldown;
+      const angle = Math.atan2(ball.y - f.y, ball.x - f.x) + (rng() - 0.5) * 1.6;
+      kick(ball, angle, 200, 0, f.team);
+      audio.kick(0.6);
+      return;
+    }
+  }
 }
 
-function humanClickPass() {
-  const angle = Math.atan2(input.pointer.clickedAt.y - controlled.y, input.pointer.clickedAt.x - controlled.x);
-  kickBall(ball, angle, PHYSICS.passSpeed, 0, 'home');
-  sound.pass();
+function passFrom(p) {
+  const mates = squads[p.team];
+  const foes = p.team === 'harbour' ? squads.dockside : squads.harbour;
+  const target = choosePassTarget(p, mates, foes);
+  if (!target) return false;
+  const lead = 0.22;
+  const tx = target.x + target.vx * lead;
+  const ty = target.y + target.vy * lead;
+  const angle = Math.atan2(ty - p.y, tx - p.x);
+  const d = Math.hypot(tx - p.x, ty - p.y);
+  kick(ball, angle, Math.min(BALL.passSpeed, 240 + d * 0.55), 0, p.team);
+  p.facing = angle;
+  audio.pass();
+  return true;
 }
 
-function updatePlayers(dt) {
-  const homeRight = homeAttacksRight();
-  // The human's team: one driven player, the rest AI.
-  for (const player of squads.home) {
-    if (player === controlled && match.phase === 'play' && !demoMode) continue;
-    if (player.role === 'goalkeeper') {
-      updateGoalkeeper(player, ball, homeRight, dt);
+function shootFrom(p) {
+  const gx = goalXFor(p.team);
+  const gy = CENTRE.y + (rng() - 0.5) * 110;
+  const angle = Math.atan2(gy - p.y, gx - p.x);
+  kick(ball, angle, BALL.shootSpeed, 300, p.team);
+  p.facing = angle;
+  audio.kick(1);
+}
+
+function shootAtPoint(p, x, y) {
+  const angle = Math.atan2(y - p.y, x - p.x);
+  kick(ball, angle, BALL.shootSpeed, 300, p.team);
+  p.facing = angle;
+  audio.kick(1);
+}
+
+function driveHuman(p, dt) {
+  const axis = input.axis();
+  const len = Math.hypot(axis.x, axis.y);
+  const wantSprint = input.sprinting() && p.stamina > 1 && len > 0;
+  let top = PLAYER.speed;
+  if (wantSprint) {
+    top = PLAYER.sprint;
+    p.stamina = Math.max(0, p.stamina - PLAYER.sprintDrain * dt);
+    p.sprinting = true;
+  } else {
+    p.stamina = Math.min(PLAYER.staminaMax, p.stamina + PLAYER.staminaRegen * dt);
+    p.sprinting = false;
+  }
+  if (p.stamina < 25) top *= 0.72;
+  if (len > 0) {
+    const nx = axis.x / len;
+    const ny = axis.y / len;
+    p.vx += nx * PLAYER.accel * dt;
+    p.vy += ny * PLAYER.accel * dt;
+    p.facing = Math.atan2(ny, nx);
+  } else {
+    p.vx *= Math.max(0, 1 - 8 * dt);
+    p.vy *= Math.max(0, 1 - 8 * dt);
+  }
+  const sp = Math.hypot(p.vx, p.vy);
+  if (sp > top) {
+    p.vx = (p.vx / sp) * top;
+    p.vy = (p.vy / sp) * top;
+  }
+}
+
+function driveAIOutfield(p, dt) {
+  const mates = squads[p.team];
+  const foes = p.team === 'harbour' ? squads.dockside : squads.harbour;
+  const c = carrier();
+  const ownGoalX = p.goalX === PITCH.x + PITCH.w ? PITCH.x : PITCH.x + PITCH.w;
+  let target;
+  if (c && c.team === p.team) {
+    target = supportSpot(p, ball, p.attackDir);
+  } else if (c) {
+    // Nearest outfielder presses the carrier; the rest mark goal-side.
+    const matesOut = mates.filter((m) => m.role !== 'GK');
+    let nearest = null;
+    let nearestD = Infinity;
+    for (const m of matesOut) {
+      const d = Math.hypot(m.x - ball.x, m.y - ball.y);
+      if (d < nearestD) {
+        nearestD = d;
+        nearest = m;
+      }
+    }
+    if (p === nearest) {
+      target = {
+        x: ball.x + (ball.x - c.x) * 0 + (c.vx || 0) * 0.12,
+        y: ball.y + (c.vy || 0) * 0.12,
+      };
     } else {
-      updateOutfieldAI(player, ball, squads.home, squads.away, homeRight, dt);
+      target = markSpot(p, ball, ownGoalX);
     }
+  } else {
+    // Loose ball: nearest fetches it, the rest hold shape.
+    const matesOut = mates.filter((m) => m.role !== 'GK');
+    let nearest = null;
+    let nearestD = Infinity;
+    for (const m of matesOut) {
+      const d = Math.hypot(m.x - ball.x, m.y - ball.y);
+      if (d < nearestD) {
+        nearestD = d;
+        nearest = m;
+      }
+    }
+    target = p === nearest ? chaseTarget(p, ball) : supportSpot(p, ball, p.attackDir);
   }
-  for (const player of squads.away) {
-    if (player.role === 'goalkeeper') {
-      updateGoalkeeper(player, ball, !homeRight, dt);
+  steer(p, target.x, target.y, PLAYER.speed, dt);
+}
+
+function aiCarrierAct(p, dt) {
+  const mates = squads[p.team];
+  const foes = p.team === 'harbour' ? squads.dockside : squads.harbour;
+  const gx = goalXFor(p.team);
+  const decision = carrierDecision(p, mates, foes, gx, CENTRE.y, dt);
+  if (decision === 'shoot') {
+    shootFrom(p);
+  } else if (decision === 'pass') {
+    if (!passFrom(p)) {
+      const t = dribbleTarget(p, foes, gx, CENTRE.y);
+      steer(p, t.x, t.y, PLAYER.speed, dt);
+    }
+  } else {
+    const t = dribbleTarget(p, foes, gx, CENTRE.y);
+    steer(p, t.x, t.y, PLAYER.speed, dt);
+  }
+}
+
+function stepPlayers(dt) {
+  for (const p of allPlayers()) {
+    p.kickTimer = Math.max(0, p.kickTimer - dt);
+  }
+  // The human's player, unless the demo is running.
+  if (!demo && match.phase === 'play') {
+    driveHuman(controlled, dt);
+  }
+  for (const p of allPlayers()) {
+    if (!demo && p === controlled && match.phase === 'play') continue;
+    if (p.role === 'GK') {
+      keeperSteer(p, ball, dt);
+      // A keeper holding the ball plays it out after a beat.
+      if (ball.owner === p) {
+        p.holdTimer = (p.holdTimer || 0) + dt;
+        if (p.holdTimer > 0.9) {
+          p.holdTimer = 0;
+          const target = keeperDistribution(p, squads[p.team]);
+          if (target) {
+            const angle = Math.atan2(target.y - p.y, target.x - p.x);
+            kick(ball, angle, BALL.passSpeed, 0, p.team);
+            audio.pass();
+          }
+        }
+      } else {
+        p.holdTimer = 0;
+      }
+    } else if (ball.owner === p) {
+      aiCarrierAct(p, dt);
     } else {
-      updateOutfieldAI(player, ball, squads.away, squads.home, !homeRight, dt);
+      driveAIOutfield(p, dt);
     }
   }
-  // AI carriers decide: shoot, pass or dribble.
-  for (const [teamKey, players] of Object.entries(squads)) {
-    const carrier = players.find((p) => p.role === 'outfield' && playerHasBall(p));
-    if (!carrier) continue;
-    if (carrier === controlled && !demoMode) continue;
-    const decision = carrierDecision(carrier, players, teamKey === 'home' ? squads.away : squads.home, ball, attacksRightFor(teamKey));
-    const made = applyCarrierDecision(carrier, decision, ball, attacksRightFor(teamKey));
-    if (made === 'shoot') sound.kick();
-    if (made === 'pass') sound.pass();
+  // Integrate positions and keep everyone on the pitch (keepers may step
+  // a little behind their line inside the goal mouth).
+  for (const p of allPlayers()) {
+    p.x += p.vx * dt;
+    p.y += p.vy * dt;
+    const margin = p.role === 'GK' ? 44 : 14;
+    p.x = Math.max(PITCH.x - margin, Math.min(PITCH.x + PITCH.w + margin, p.x));
+    p.y = Math.max(PITCH.y + 12, Math.min(PITCH.y + PITCH.h - 12, p.y));
+    if (Math.hypot(p.vx, p.vy) > 20) {
+      p.facing = Math.atan2(p.vy, p.vx);
+    }
   }
-  // Tackles: any defender close to the carrier can win it.
-  for (const player of squads.home) tryTackle(player, squads.away);
-  for (const player of squads.away) tryTackle(player, squads.home);
-  // The ball sticks to whoever is on it.
-  for (const player of [...squads.home, ...squads.away]) {
-    if (playerHasBall(player)) trapBallToPlayer(player);
+  // Gentle separation so players never stack on one spot.
+  const all = allPlayers();
+  for (let i = 0; i < all.length; i++) {
+    for (let j = i + 1; j < all.length; j++) {
+      const a = all[i];
+      const b = all[j];
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const d = Math.hypot(dx, dy);
+      const min = 24;
+      if (d > 0 && d < min) {
+        const push = (min - d) / 2;
+        const nx = dx / d;
+        const ny = dy / d;
+        a.x -= nx * push;
+        a.y -= ny * push;
+        b.x += nx * push;
+        b.y += ny * push;
+      }
+    }
   }
+}
+
+function spawnConfetti(x, y, colour) {
+  const colours = [colour, '#facc15', '#ffffff', '#f8fafc'];
+  for (let i = 0; i < 130; i++) {
+    const a = rng() * Math.PI * 2;
+    const sp = 60 + rng() * 260;
+    particles.push({
+      x, y,
+      vx: Math.cos(a) * sp,
+      vy: Math.sin(a) * sp - 120,
+      life: 1.4 + rng() * 0.8,
+      colour: colours[i % colours.length],
+    });
+  }
+}
+
+function stepParticles(dt) {
+  for (const pt of particles) {
+    pt.x += pt.vx * dt;
+    pt.y += pt.vy * dt;
+    pt.vy += 320 * dt;
+    pt.life -= dt;
+  }
+  particles = particles.filter((pt) => pt.life > 0);
 }
 
 function update(dt) {
   time += dt;
-  if (input.wasPressed('pause') && match.phase !== 'title' && match.phase !== 'fulltime') {
+  if (input.wasPressed('Escape') && match.phase !== 'title' && match.phase !== 'fulltime') {
     paused = !paused;
   }
   if (paused) return;
 
   if (match.phase === 'title') {
-    if (input.wasPressed('confirm') || input.pointer.clicked) {
-      sound.unlock();
-      startMatch(match);
-      placeKickoff(match, squads, ball);
-      sound.whistle(false);
+    if (demo && input.idleSeconds() < 10) demo = false;
+    if (input.anyKeyPressed()) {
+      audio.unlock();
+      beginMatch(match);
+      lineUpKickoff(match, squads, ball);
+      audio.whistle(1);
+      demo = false;
+    } else if (input.idleSeconds() > 10 && !demoParam) {
+      // Attract mode: the game plays itself until someone touches it.
+      demo = true;
+      beginMatch(match);
+      lineUpKickoff(match, squads, ball);
     }
     return;
   }
+
   if (match.phase === 'fulltime') {
-    if (input.wasPressed('restart')) {
-      startMatch(match);
-      placeKickoff(match, squads, ball);
-      sound.whistle(false);
+    if (input.wasPressed('KeyR')) {
+      beginMatch(match);
+      lineUpKickoff(match, squads, ball);
+      audio.whistle(1);
     }
     return;
   }
 
   const clockDt = fastClock ? dt * 12 : dt;
-  updateMatchClock(match, clockDt);
-  updateMatchPhase(match, dt);
+  tickClock(match, clockDt);
+  advancePhase(match, dt);
 
-  if (match.phase === 'kickoff' || match.phase === 'throwin' || match.phase === 'corner' || match.phase === 'goalkick') {
-    if (previousPhase !== match.phase) {
-      placeKickoffIfNeeded();
-    }
+  if ((match.phase === 'kickoff' || match.phase === 'restart') && prevPhase !== match.phase) {
+    if (match.phase === 'kickoff') lineUpKickoff(match, squads, ball);
+    else lineUpRestart(match, squads, ball);
+    if (match.restart.kind === 'kickoff' && match.phaseTimer > 0) audio.whistle(1);
   }
-  previousPhase = match.phase;
+  prevPhase = match.phase;
 
   if (match.phase === 'play') {
-    // Human control.
-    if (!demoMode) {
-      const move = input.movementVector();
-      drivePlayer(controlled, move, input.isHeld('sprint'), dt);
-      if (playerHasBall(controlled)) {
-        if (input.wasPressed('pass')) humanPass();
-        else if (input.wasPressed('shoot')) humanShoot();
-        else if (input.pointer.clicked) humanClickPass();
+    if (!demo) {
+      if (hasBall(controlled)) {
+        if (input.wasPressed('Space') || input.wasPressed('KeyJ')) passFrom(controlled);
+        else if (input.wasPressed('KeyK')) shootFrom(controlled);
+        const click = input.takeClick();
+        if (click) shootAtPoint(controlled, click.x, click.y);
+      } else {
+        const next = nearestOutfielder('harbour', ball.x, ball.y);
+        if (next) controlled = next;
       }
-      if (!playerHasBall(controlled)) switchControlToNearest();
     }
-    updatePlayers(dt);
-    updateBall(ball, dt);
-    const outcome = checkBallOutOfPlay(match, ball);
+    stepPlayers(dt);
+    trapBall();
+    tryTackles(dt);
+    stepBall(ball, dt);
+    const outcome = lineOutcome(match, ball);
     if (outcome === 'goal') {
-      sound.goalCheer();
-      sound.whistle(false);
+      const gx = match.lastGoal === 'harbour' && attackDir('harbour', match.half) > 0
+        ? PITCH.x + PITCH.w : PITCH.x;
+      spawnConfetti(gx, CENTRE.y, TEAMS[match.lastGoal].colour);
+      audio.cheer();
+      audio.whistle(2);
     }
-    if (outcome === 'throwin' || outcome === 'corner' || outcome === 'goalkick') {
-      positionRestartTaker();
+    if (match.phase === 'restart') {
+      // The restart is set: the taker is already beside the ball.
     }
   } else if (match.phase === 'goal' || match.phase === 'halftime') {
-    updateBall(ball, dt);
-    for (const player of [...squads.home, ...squads.away]) {
-      if (player.role === 'goalkeeper') continue;
-      player.x += (rng() - 0.5) * 12 * dt;
-      player.y += (rng() - 0.5) * 12 * dt;
-    }
+    stepBall(ball, dt);
   }
+  stepParticles(dt);
 }
 
-function placeKickoffIfNeeded() {
-  if (match.restartKind === 'kickoff') {
-    placeKickoff(match, squads, ball);
-    if (previousPhase === 'goal' || match.phaseTimer <= 0) sound.whistle(false);
-  }
-}
-
-function positionRestartTaker() {
-  // Put the nearest player of the restarting team beside the ball.
-  const takers = squads[match.restartTeam];
-  const taker = nearestPlayer(takers, match.restartSpot.x, match.restartSpot.y);
-  if (taker && taker.role !== 'goalkeeper') {
-    taker.x = match.restartSpot.x - (match.restartTeam === 'home' ? 26 : -26);
-    taker.y = match.restartSpot.y + 18;
-  }
-}
-
-function drawPlayer(ctx, player, isControlled) {
-  const team = TEAMS[player.team];
-  // Shadow.
-  ctx.fillStyle = 'rgba(0,0,0,0.3)';
-  ctx.beginPath();
-  ctx.ellipse(player.x, player.y + PHYSICS.playerRadius - 2, 13, 5, 0, 0, Math.PI * 2);
-  ctx.fill();
-  // Body: shirt circle, shorts, head.
-  ctx.fillStyle = team.shirt;
-  ctx.beginPath();
-  ctx.arc(player.x, player.y, PHYSICS.playerRadius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = team.trim;
-  ctx.lineWidth = 2;
-  ctx.stroke();
-  ctx.fillStyle = '#f5d0a9';
-  ctx.beginPath();
-  ctx.arc(player.x, player.y - 2, 6, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = '#1f2937';
-  ctx.beginPath();
-  ctx.arc(player.x, player.y - 5, 6, Math.PI, 0);
-  ctx.fill();
-  // Number.
-  ctx.fillStyle = '#ffffff';
-  ctx.font = 'bold 11px system-ui, sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  ctx.fillText(String(player.number), player.x, player.y + 6);
-  // Sprint puff.
-  if (player.sprinting) {
-    ctx.fillStyle = 'rgba(255,255,255,0.35)';
-    ctx.beginPath();
-    ctx.arc(player.x - player.vx * 0.03, player.y - player.vy * 0.03, 4, 0, Math.PI * 2);
-    ctx.fill();
-  }
-  // Control ring on the human's player.
-  if (isControlled) {
-    ctx.strokeStyle = '#facc15';
-    ctx.lineWidth = 3;
-    ctx.beginPath();
-    ctx.arc(player.x, player.y, PHYSICS.playerRadius + 6, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.fillStyle = '#facc15';
-    ctx.beginPath();
-    ctx.moveTo(player.x, player.y - PHYSICS.playerRadius - 14);
-    ctx.lineTo(player.x - 6, player.y - PHYSICS.playerRadius - 24);
-    ctx.lineTo(player.x + 6, player.y - PHYSICS.playerRadius - 24);
-    ctx.closePath();
-    ctx.fill();
-  }
-}
-
-function drawBall(ctx) {
-  const shadowScale = 1 - Math.min(ball.z / 260, 0.6);
-  ctx.fillStyle = 'rgba(0,0,0,0.35)';
-  ctx.beginPath();
-  ctx.ellipse(ball.x, ball.y + 4, 9 * shadowScale, 3.5 * shadowScale, 0, 0, Math.PI * 2);
-  ctx.fill();
-  const by = ball.y - ball.z * 0.55;
-  ctx.fillStyle = '#f8fafc';
-  ctx.beginPath();
-  ctx.arc(ball.x, by, PHYSICS.ballRadius, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 1.5;
-  ctx.stroke();
-  // Pentagons that spin with the ball, so it reads at speed.
-  ctx.fillStyle = '#0f172a';
-  for (let i = 0; i < 3; i++) {
-    const a = ball.spin + (i * Math.PI * 2) / 3;
-    ctx.beginPath();
-    ctx.arc(ball.x + Math.cos(a) * 4.5, by + Math.sin(a) * 4.5, 2, 0, Math.PI * 2);
-    ctx.fill();
-  }
-}
-
-function drawPassArrow(ctx) {
-  if (!playerHasBall(controlled) || demoMode) return;
-  const target = choosePassTarget(controlled, squads.home, ball, homeAttacksRight());
-  if (!target) return;
-  ctx.strokeStyle = 'rgba(250,204,21,0.85)';
-  ctx.lineWidth = 2;
-  ctx.setLineDash([6, 6]);
-  ctx.beginPath();
-  ctx.moveTo(controlled.x, controlled.y);
-  ctx.lineTo(target.x, target.y);
-  ctx.stroke();
-  ctx.setLineDash([]);
+function passHint() {
+  if (demo || !controlled || !hasBall(controlled) || match.phase !== 'play') return null;
+  const mates = squads.harbour;
+  const foes = squads.dockside;
+  const target = choosePassTarget(controlled, mates, foes);
+  if (!target) return null;
+  return { from: { x: controlled.x, y: controlled.y }, to: { x: target.x, y: target.y } };
 }
 
 function draw() {
-  ctx.clearRect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT);
-  drawPitch(ctx, crowd, match.crowdExcitement, time);
-  drawPassArrow(ctx);
-  const allPlayers = [...squads.home, ...squads.away].sort((a, b) => a.y - b.y);
-  for (const player of allPlayers) {
-    drawPlayer(ctx, player, player === controlled && !demoMode && match.phase === 'play');
-  }
-  drawBall(ctx);
-  drawScoreboard(ctx, match);
-  drawEventFeed(ctx, match);
-  drawControlsHint(ctx);
-  if (match.phase !== 'title' && match.phase !== 'fulltime') {
-    drawStaminaBar(ctx, controlled, CANVAS_HEIGHT);
-  }
-  if (match.phase === 'goal') {
-    const scorer = match.lastGoalTeam === 'home' ? 'HARBOUR LIGHTS' : 'DOCKSIDE ROVERS';
-    drawBanner(ctx, 'GOAL!', `${scorer}  ${match.scoreHome} - ${match.scoreAway}`);
-  } else if (match.phase === 'halftime') {
-    drawBanner(ctx, 'HALF-TIME', `Harbour Lights ${match.scoreHome} - ${match.scoreAway} Dockside Rovers`);
-  } else if (match.phase === 'kickoff' && match.phaseTimer > 0 && match.half === 1 && match.elapsedInHalf < 1) {
-    drawBanner(ctx, 'KICK-OFF', 'Harbour Lights vs Dockside Rovers', PITCH.y + 92);
-  }
-  if (match.phase === 'title') drawTitleScreen(ctx, time);
-  if (match.phase === 'fulltime') drawFullTimeScreen(ctx, match);
-  if (paused) drawPausedScreen(ctx);
-
-  // A machine-readable status line for the playthrough test.
+  drawGame(ctx, {
+    match, squads, ball, controlled: demo ? null : controlled, particles,
+    showPassHint: passHint(), paused,
+  }, time);
   const status = document.getElementById('status');
   if (status) {
-    status.textContent = `phase=${match.phase} score=${match.scoreHome}-${match.scoreAway} clock=${matchClockText(match)} minute=${matchMinutes(match)} frames=${frames}`;
+    status.textContent = `phase=${match.phase} score=${match.score.harbour}-${match.score.dockside} clock=${clockText(match)} minute=${matchMinutes(match)} frames=${frames}`;
   }
-  document.title = `Harbour Lights Cup ${match.scoreHome}-${match.scoreAway} ${matchClockText(match)}`;
+  document.title = `Harbour Lights Cup ${match.score.harbour}-${match.score.dockside} ${clockText(match)}`;
 }
 
-function frame(timestamp) {
-  const dt = Math.min((timestamp - lastTimestamp) / 1000, 0.05);
-  lastTimestamp = timestamp;
+function frame(ts) {
+  const dt = Math.min((ts - lastTs) / 1000, 0.05);
+  lastTs = ts;
   frames += 1;
   update(dt);
   draw();
@@ -405,10 +476,54 @@ function frame(timestamp) {
   requestAnimationFrame(frame);
 }
 
-if (shotScene) {
-  applyScreenshotScene({ match, squads, ball }, shotScene, rng);
-} else if (demoMode) {
-  startMatch(match);
-  placeKickoff(match, squads, ball);
+// Debug hooks for the screenshot run: stage a scene without playing it.
+window.HLC = {
+  state() {
+    return {
+      phase: match.phase,
+      half: match.half,
+      clock: match.clock,
+      score: { ...match.score },
+      minute: matchMinutes(match),
+      ball: { x: Math.round(ball.x), y: Math.round(ball.y), z: Math.round(ball.z) },
+      frames,
+    };
+  },
+  start() {
+    beginMatch(match);
+    lineUpKickoff(match, squads, ball);
+  },
+  goal(team) {
+    const gx = goalAttackedBy(team, match.half);
+    placeBall(ball, gx + (team === 'harbour' && attackDir(team, match.half) > 0 ? -8 : 8), CENTRE.y);
+    scoreGoal(match, team);
+    spawnConfetti(gx, CENTRE.y, TEAMS[team].colour);
+  },
+  setScore(h, d) {
+    match.score.harbour = h;
+    match.score.dockside = d;
+  },
+  setClock(minute) {
+    match.half = minute >= 45 ? 2 : 1;
+    const inHalf = minute >= 45 ? minute - 45 : minute;
+    match.clock = (inHalf / 45) * HALF_SECONDS;
+  },
+  setPhase(phase) {
+    match.phase = phase;
+  },
+  demo(on) {
+    demo = on;
+  },
+  placeBall(x, y) {
+    placeBall(ball, x, y);
+  },
+  result() {
+    return resultText(match);
+  },
+};
+
+if (demoParam) {
+  beginMatch(match);
+  lineUpKickoff(match, squads, ball);
 }
 requestAnimationFrame(frame);

@@ -1,238 +1,264 @@
-// The match: clock, score, phases and restarts. A match is two halves
-// of two real minutes; the clock reads football minutes from 0' to 90'.
-// Phases: kickoff, play, goal (celebration), throw-in, corner, goal
-// kick, half-time and full-time. The ball crossing a goal line inside
-// the posts is a goal; outside the posts it is a corner or a goal kick;
-// over a touchline it is a throw-in.
-import { MATCH, PHYSICS, PITCH } from './config.js';
-import { clamp } from './random.js';
-import { resetBall } from './ball.js';
+// Harbour Lights Cup — the match: clock, score, phases and restarts.
+// Two halves of two real minutes; the clock reads football minutes 0' to 90'.
+// Phases: title, kickoff, play, goal (celebration), restart (throw-in,
+// corner or goal kick being set up), halftime, fulltime. A ball over a
+// goal line inside the posts is a goal; wide of the posts it is a corner
+// or a goal kick; over a touchline it is a throw-in.
 
-export function createMatch() {
+import {
+  BOX, CENTRE, CLOCK_RATE, GOAL, HALF_SECONDS, PITCH, ROLES, TEAMS,
+} from './config.js';
+import { placeBall } from './ball.js';
+
+function clamp(v, lo, hi) {
+  return Math.max(lo, Math.min(hi, v));
+}
+
+// Which way a team attacks in this half: Harbour Lights go right in the
+// first half, left in the second; Dockside the other way. Ends swap at
+// half-time, so a team's goal is always the one it defends.
+export function attackDir(teamKey, half) {
+  const harbourRight = half === 1;
+  if (teamKey === 'harbour') return harbourRight ? 1 : -1;
+  return harbourRight ? -1 : 1;
+}
+
+export function goalAttackedBy(teamKey, half) {
+  return attackDir(teamKey, half) > 0 ? PITCH.x + PITCH.w : PITCH.x;
+}
+
+export function goalDefendedBy(teamKey, half) {
+  return attackDir(teamKey, half) > 0 ? PITCH.x : PITCH.x + PITCH.w;
+}
+
+export function makeMatch() {
   return {
     phase: 'title',
     half: 1,
-    elapsedInHalf: 0,
-    scoreHome: 0,
-    scoreAway: 0,
+    clock: 0, // real seconds played in this half
+    score: { harbour: 0, dockside: 0 },
     phaseTimer: 0,
-    lastGoalTeam: null,
-    restartTeam: 'home',
-    restartKind: 'kickoff',
-    restartSpot: { x: PITCH.x + PITCH.width / 2, y: PITCH.y + PITCH.height / 2 },
+    lastGoal: null,
+    restart: { kind: 'kickoff', team: 'harbour', x: CENTRE.x, y: CENTRE.y },
     events: [],
-    crowdExcitement: 0,
-    title: 'HARBOUR LIGHTS CUP',
+    excitement: 0,
   };
 }
 
-export function matchMinutes(match) {
-  const perHalf = MATCH.matchMinutesPerHalf;
-  const played = (match.half - 1) * perHalf
-    + (match.elapsedInHalf / MATCH.halfRealSeconds) * perHalf;
+// Match minutes shown on the clock: 0..90 across both halves.
+export function matchMinutes(m) {
+  const played = (m.half - 1) * 45 + (m.clock / HALF_SECONDS) * 45;
   return Math.min(90, Math.floor(played));
 }
 
-export function matchClockText(match) {
-  const minutes = matchMinutes(match);
-  const perHalf = MATCH.matchMinutesPerHalf;
-  const playedInHalf = (match.half - 1) * perHalf + minutes;
-  const seconds = Math.floor(((match.elapsedInHalf / MATCH.halfRealSeconds) * perHalf % 1) * 60);
-  return `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
+export function clockText(m) {
+  const mins = matchMinutes(m);
+  const secs = Math.floor((((m.clock / HALF_SECONDS) * 45) % 1) * 60);
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
 }
 
-export function startMatch(match) {
-  match.phase = 'kickoff';
-  match.half = 1;
-  match.elapsedInHalf = 0;
-  match.scoreHome = 0;
-  match.scoreAway = 0;
-  match.phaseTimer = MATCH.restartDelaySeconds;
-  match.restartTeam = 'home';
-  match.restartKind = 'kickoff';
-  match.restartSpot = { x: PITCH.x + PITCH.width / 2, y: PITCH.y + PITCH.height / 2 };
-  match.events = [{ minute: 0, text: 'Kick-off — Harbour Lights get us going' }];
-  match.crowdExcitement = 0;
+export function halfLabel(m) {
+  return m.half === 1 ? '1ST HALF' : '2ND HALF';
 }
 
-export function goalScored(match, teamKey, minute) {
-  if (teamKey === 'home') match.scoreHome += 1;
-  else match.scoreAway += 1;
-  match.lastGoalTeam = teamKey;
-  match.phase = 'goal';
-  match.phaseTimer = MATCH.goalCelebrationSeconds;
-  match.crowdExcitement = 1;
-  const name = teamKey === 'home' ? 'Harbour Lights' : 'Dockside Rovers';
-  match.events.unshift({
-    minute,
-    text: `GOAL! ${name} score — ${match.scoreHome}-${match.scoreAway}`,
-  });
-  match.events = match.events.slice(0, 6);
+function addEvent(m, text) {
+  m.events.unshift({ minute: matchMinutes(m), text });
+  m.events = m.events.slice(0, 5);
 }
 
-export function placeKickoff(match, squads, ball) {
-  const centre = { x: PITCH.x + PITCH.width / 2, y: PITCH.y + PITCH.height / 2 };
-  resetBall(ball, centre.x, centre.y);
+export function beginMatch(m) {
+  m.phase = 'kickoff';
+  m.half = 1;
+  m.clock = 0;
+  m.score = { harbour: 0, dockside: 0 };
+  m.phaseTimer = 0.9;
+  m.lastGoal = null;
+  m.restart = { kind: 'kickoff', team: 'harbour', x: CENTRE.x, y: CENTRE.y };
+  m.events = [];
+  m.excitement = 0;
+  addEvent(m, 'Kick-off — Harbour Lights get the Cup going');
+}
+
+export function scoreGoal(m, teamKey) {
+  m.score[teamKey] += 1;
+  m.lastGoal = teamKey;
+  m.phase = 'goal';
+  m.phaseTimer = 3.2;
+  m.excitement = 1;
+  const name = TEAMS[teamKey].name;
+  addEvent(m, `GOAL! ${name} — ${m.score.harbour}-${m.score.dockside}`);
+}
+
+export function setRestart(m, kind, teamKey, x, y) {
+  m.phase = 'restart';
+  m.phaseTimer = 0.9;
+  m.restart = { kind, team: teamKey, x, y };
+}
+
+// Line up both squads for a kick-off, from the role table, facing the
+// way each team attacks this half. The kicking team's two midfielders
+// start either side of the ball.
+export function lineUpKickoff(m, squads, ball) {
+  placeBall(ball, CENTRE.x, CENTRE.y);
+  ball.lastTouch = m.restart.team;
   for (const [teamKey, players] of Object.entries(squads)) {
-    for (const player of players) {
-      const spot = formationSpotFor(player, match);
-      player.x = spot.x;
-      player.y = spot.y;
-      player.vx = 0;
-      player.vy = 0;
-      player.stamina = 100;
+    const dir = attackDir(teamKey, m.half);
+    for (const p of players) {
+      const role = ROLES.find((r) => r.role === p.role && r.number === p.number);
+      const attackX = PITCH.x + role.x;
+      const homeX = dir > 0 ? attackX : PITCH.x + PITCH.w - (attackX - PITCH.x);
+      p.x = homeX;
+      p.y = CENTRE.y + role.y;
+      p.homeX = homeX;
+      p.homeY = CENTRE.y + role.y;
+      p.attackDir = dir;
+      p.goalX = goalAttackedBy(teamKey, m.half);
+      p.goalDir = dir;
+      p.vx = 0;
+      p.vy = 0;
+      p.stamina = 100;
+      p.facing = dir > 0 ? 0 : Math.PI;
     }
   }
-  // The kicking team's two forwards start beside the ball.
-  const kickers = squads[match.restartTeam];
-  const dir = match.restartTeam === 'home' ? -1 : 1;
-  kickers[3].x = centre.x + dir * 22;
-  kickers[3].y = centre.y - 16;
-  kickers[4].x = centre.x + dir * 22;
-  kickers[4].y = centre.y + 16;
-  ball.lastTouch = match.restartTeam;
+  const kickers = squads[m.restart.team].filter((p) => p.role === 'MF');
+  const dir = attackDir(m.restart.team, m.half);
+  kickers[0].x = CENTRE.x - dir * 24;
+  kickers[0].y = CENTRE.y - 18;
+  kickers[1].x = CENTRE.x - dir * 24;
+  kickers[1].y = CENTRE.y + 18;
 }
 
-function formationSpotFor(player, match) {
-  // Second-half kick-off swaps the teams' ends.
-  const swapped = match.half === 2;
-  const attacksRight = player.team === 'home' ? !swapped : swapped;
-  const fx = (player.homeX - PITCH.x) / PITCH.width;
-  const usedFx = attacksRight ? fx : 1 - fx;
-  return { x: PITCH.x + usedFx * PITCH.width, y: player.homeY };
+// Put the restarting team's nearest outfielder beside the ball for a
+// throw-in, corner or goal kick.
+export function lineUpRestart(m, squads, ball) {
+  const { kind, team, x, y } = m.restart;
+  placeBall(ball, x, y);
+  ball.lastTouch = team;
+  const takers = squads[team].filter((p) => p.role !== 'GK');
+  let best = null;
+  let bestD = Infinity;
+  for (const p of takers) {
+    const d = Math.hypot(p.x - x, p.y - y);
+    if (d < bestD) {
+      bestD = d;
+      best = p;
+    }
+  }
+  if (best) {
+    const dir = attackDir(team, m.half);
+    best.x = clamp(x - dir * 30, PITCH.x + 16, PITCH.x + PITCH.w - 16);
+    best.y = clamp(y + 20, PITCH.y + 16, PITCH.y + PITCH.h - 16);
+    best.vx = 0;
+    best.vy = 0;
+  }
+  if (kind === 'goalkick') {
+    // The keeper takes goal kicks from the six-yard box.
+    const gk = squads[team].find((p) => p.role === 'GK');
+    if (gk) {
+      const gx = goalDefendedBy(team, m.half);
+      const dir = attackDir(team, m.half);
+      gk.x = gx + dir * BOX.sixDepth;
+      gk.y = CENTRE.y;
+      gk.vx = 0;
+      gk.vy = 0;
+    }
+  }
 }
 
-export function placeThrowIn(match, ball, spot, teamKey) {
-  match.phase = 'throwin';
-  match.phaseTimer = MATCH.restartDelaySeconds;
-  match.restartTeam = teamKey;
-  match.restartKind = 'throwin';
-  match.restartSpot = { x: clamp(spot.x, PITCH.x + 20, PITCH.x + PITCH.width - 20), y: spot.y === PITCH.y ? PITCH.y + 8 : PITCH.y + PITCH.height - 8 };
-  resetBall(ball, match.restartSpot.x, match.restartSpot.y);
-  ball.lastTouch = teamKey;
-}
+// Read the ball against the lines. Returns 'goal' when one goes in,
+// otherwise sets the restart and returns its kind, or null when play
+// carries on.
+export function lineOutcome(m, ball) {
+  const midY = CENTRE.y;
+  const inMouth = Math.abs(ball.y - midY) < GOAL.mouth / 2;
+  const leftEnd = ball.x < PITCH.x - GOAL.depth + 4;
+  const rightEnd = ball.x > PITCH.x + PITCH.w + GOAL.depth - 4;
 
-// Which team attacks a given end in this half: the sides swap at
-// half-time, so the left goal belongs to the away attack in half 1
-// and to the home attack in half 2.
-export function attackingTeamAtEnd(match, side) {
-  const homeAttacksLeft = match.half === 2;
-  if (side === 'left') return homeAttacksLeft ? 'home' : 'away';
-  return homeAttacksLeft ? 'away' : 'home';
-}
-
-export function defendingTeamAtEnd(match, side) {
-  return attackingTeamAtEnd(match, side) === 'home' ? 'away' : 'home';
-}
-
-export function placeCorner(match, ball, teamKey, side) {
-  match.phase = 'corner';
-  match.phaseTimer = MATCH.restartDelaySeconds;
-  match.restartTeam = teamKey;
-  match.restartKind = 'corner';
-  const cornerX = side === 'left' ? PITCH.x + 12 : PITCH.x + PITCH.width - 12;
-  const cornerY = ball.y < PITCH.y + PITCH.height / 2 ? PITCH.y + 12 : PITCH.y + PITCH.height - 12;
-  match.restartSpot = { x: cornerX, y: cornerY };
-  resetBall(ball, cornerX, cornerY);
-  ball.lastTouch = teamKey;
-}
-
-export function placeGoalKick(match, ball, teamKey, side) {
-  match.phase = 'goalkick';
-  match.phaseTimer = MATCH.restartDelaySeconds;
-  match.restartTeam = teamKey;
-  match.restartKind = 'goalkick';
-  const goalX = side === 'left' ? PITCH.x + PITCH.boxWidth : PITCH.x + PITCH.width - PITCH.boxWidth;
-  match.restartSpot = { x: goalX, y: PITCH.y + PITCH.height / 2 };
-  resetBall(ball, goalX, PITCH.y + PITCH.height / 2);
-  ball.lastTouch = teamKey;
-}
-
-// Checks the ball against the lines. Returns 'goal', 'throwin',
-// 'corner', 'goalkick' or null; the caller applies the restart.
-export function checkBallOutOfPlay(match, ball) {
-  const goalTop = PITCH.y + (PITCH.height - PITCH.goalWidth) / 2;
-  const goalBottom = PITCH.y + (PITCH.height + PITCH.goalWidth) / 2;
-  const inGoalMouth = ball.y > goalTop && ball.y < goalBottom;
-
-  function goalLineOutcome(side) {
-    const attackers = attackingTeamAtEnd(match, side);
-    const defenders = defendingTeamAtEnd(match, side);
-    if (inGoalMouth && ball.z < 60) {
-      goalScored(match, attackers, matchMinutes(match));
+  if (leftEnd || rightEnd) {
+    const side = leftEnd ? 'left' : 'right';
+    // The team attacking this end scores here.
+    const attackers = attackDir('harbour', m.half) > 0 === (side === 'right') ? 'harbour' : 'dockside';
+    const defenders = attackers === 'harbour' ? 'dockside' : 'harbour';
+    if (inMouth && ball.z < 26) {
+      scoreGoal(m, attackers);
       return 'goal';
     }
-    // Over the bar, or wide of the post: a corner when the defence
-    // touched it last, a goal kick when the attack did.
-    if (!inGoalMouth && ball.lastTouch === defenders) {
-      placeCorner(match, ball, attackers, side);
+    if (ball.lastTouch === defenders) {
+      // Defence touched it last over their own line: a corner.
+      const cy = ball.y < midY ? PITCH.y + 14 : PITCH.y + PITCH.h - 14;
+      const cx = side === 'left' ? PITCH.x + 14 : PITCH.x + PITCH.w - 14;
+      setRestart(m, 'corner', attackers, cx, cy);
+      addEvent(m, `Corner — ${TEAMS[attackers].name}`);
       return 'corner';
     }
-    placeGoalKick(match, ball, defenders, side);
+    // Attack touched it last: a goal kick for the defence.
+    const gx = (side === 'left' ? PITCH.x : PITCH.x + PITCH.w)
+      + (side === 'left' ? BOX.sixDepth : -BOX.sixDepth);
+    setRestart(m, 'goalkick', defenders, gx, midY);
+    addEvent(m, `Goal kick — ${TEAMS[defenders].name}`);
     return 'goalkick';
   }
 
-  if (ball.x < PITCH.x - PITCH.goalDepth + 4) return goalLineOutcome('left');
-  if (ball.x > PITCH.x + PITCH.width + PITCH.goalDepth - 4) return goalLineOutcome('right');
-  if (ball.y < PITCH.y - 2) {
-    placeThrowIn(match, ball, { x: ball.x, y: PITCH.y }, ball.lastTouch === 'home' ? 'away' : 'home');
-    return 'throwin';
-  }
-  if (ball.y > PITCH.y + PITCH.height + 2) {
-    placeThrowIn(match, ball, { x: ball.x, y: PITCH.y + PITCH.height }, ball.lastTouch === 'home' ? 'away' : 'home');
+  if (ball.y < PITCH.y - 2 || ball.y > PITCH.y + PITCH.h + 2) {
+    const throwTeam = ball.lastTouch === 'harbour' ? 'dockside' : 'harbour';
+    const ty = ball.y < CENTRE.y ? PITCH.y + 10 : PITCH.y + PITCH.h - 10;
+    setRestart(m, 'throwin', throwTeam, clamp(ball.x, PITCH.x + 24, PITCH.x + PITCH.w - 24), ty);
     return 'throwin';
   }
   return null;
 }
 
-export function updateMatchClock(match, dt) {
-  if (match.phase !== 'play' && match.phase !== 'kickoff' && match.phase !== 'throwin'
-    && match.phase !== 'corner' && match.phase !== 'goalkick') {
-    return;
-  }
-  match.elapsedInHalf += dt;
-  match.crowdExcitement = Math.max(0, match.crowdExcitement - dt * 0.25);
-  if (match.elapsedInHalf >= MATCH.halfRealSeconds) {
-    if (match.half === 1) {
-      match.half = 2;
-      match.elapsedInHalf = 0;
-      match.phase = 'halftime';
-      match.phaseTimer = MATCH.halftimeSeconds;
-      match.restartTeam = 'away';
-      match.restartKind = 'kickoff';
-      match.events.unshift({ minute: 45, text: 'Half-time — teams swap ends' });
-    } else {
-      match.phase = 'fulltime';
-      match.phaseTimer = 0;
-      match.events.unshift({ minute: 90, text: 'Full-time whistle' });
-    }
+// Advance the match clock while the ball is live. At 45:00 the teams
+// swap ends for half-time; at 90:00 the whistle goes for full-time.
+export function tickClock(m, dt) {
+  if (m.phase !== 'play' && m.phase !== 'kickoff' && m.phase !== 'restart') return;
+  m.clock += dt;
+  m.excitement = Math.max(0, m.excitement - dt * 0.22);
+  if (m.clock < HALF_SECONDS) return;
+  if (m.half === 1) {
+    m.half = 2;
+    m.clock = 0;
+    m.phase = 'halftime';
+    m.phaseTimer = 6;
+    m.restart = { kind: 'kickoff', team: 'dockside', x: CENTRE.x, y: CENTRE.y };
+    addEvent(m, 'Half-time — the teams swap ends');
+  } else {
+    m.phase = 'fulltime';
+    m.phaseTimer = 0;
+    addEvent(m, 'Full-time whistle');
   }
 }
 
-export function updateMatchPhase(match, dt) {
-  if (match.phaseTimer > 0) {
-    match.phaseTimer -= dt;
-    if (match.phaseTimer > 0) return;
+// Step the phase timers: kick-offs and restarts open into play, a goal
+// celebration opens into the other team's kick-off, half-time into the
+// second-half kick-off.
+export function advancePhase(m, dt) {
+  if (m.phaseTimer > 0) {
+    m.phaseTimer -= dt;
+    if (m.phaseTimer > 0) return;
   }
-  if (match.phase === 'kickoff' || match.phase === 'throwin'
-    || match.phase === 'corner' || match.phase === 'goalkick') {
-    match.phase = 'play';
-  } else if (match.phase === 'goal') {
-    match.phase = 'kickoff';
-    match.phaseTimer = MATCH.restartDelaySeconds;
-    match.restartTeam = match.lastGoalTeam === 'home' ? 'away' : 'home';
-    match.restartKind = 'kickoff';
-    match.restartSpot = { x: PITCH.x + PITCH.width / 2, y: PITCH.y + PITCH.height / 2 };
-  } else if (match.phase === 'halftime') {
-    match.phase = 'kickoff';
-    match.phaseTimer = MATCH.restartDelaySeconds;
-    match.restartKind = 'kickoff';
-    match.restartSpot = { x: PITCH.x + PITCH.width / 2, y: PITCH.y + PITCH.height / 2 };
+  if (m.phase === 'kickoff' || m.phase === 'restart') {
+    m.phase = 'play';
+  } else if (m.phase === 'goal') {
+    m.phase = 'kickoff';
+    m.phaseTimer = 0.9;
+    m.restart = {
+      kind: 'kickoff',
+      team: m.lastGoal === 'harbour' ? 'dockside' : 'harbour',
+      x: CENTRE.x,
+      y: CENTRE.y,
+    };
+  } else if (m.phase === 'halftime') {
+    m.phase = 'kickoff';
+    m.phaseTimer = 0.9;
+    m.restart = { kind: 'kickoff', team: 'dockside', x: CENTRE.x, y: CENTRE.y };
   }
 }
 
-export function matchResultText(match) {
-  if (match.scoreHome > match.scoreAway) return 'Harbour Lights win the Cup!';
-  if (match.scoreAway > match.scoreHome) return 'Dockside Rovers win the Cup!';
-  return 'Honours even — a Cup final draw!';
+export function resultText(m) {
+  if (m.score.harbour > m.score.dockside) return 'Harbour Lights lift the Cup!';
+  if (m.score.dockside > m.score.harbour) return 'Dockside Rovers lift the Cup!';
+  return 'Honours even — the Cup is shared!';
 }
+
+export { CLOCK_RATE };

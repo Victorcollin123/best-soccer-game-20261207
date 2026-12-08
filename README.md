@@ -15,23 +15,25 @@ node serve.ts
 Then open http://localhost:8080.
 
 - **Move** — WASD or arrow keys (Shift to sprint; sprinting drains stamina)
-- **Pass** — Space, or click the mouse to pass toward the pointer (a dashed arrow previews your best pass)
-- **Shoot** — K (shots rise off the grass; the ball's shadow stays on the ground)
+- **Pass** — Space, or J
+- **Shoot** — K, or click the mouse to shoot at the pointer (a dashed arrow previews your best pass)
 - **Restart** — R after full-time · **Pause** — Escape
+
+Leave the game alone for ten seconds and it plays itself in attract mode; any key hands control back to you.
 
 ## The game
 
 - A marked pitch: halfway line, centre circle, penalty boxes, six-yard boxes, penalty spots, corner arcs, two goals with nets
 - Two teams of five: goalkeeper plus four outfielders, with readable red and blue kits and shirt numbers
-- Goalkeeper AI that holds its line and dives at close shots; outfield AI that presses, supports and picks passes
-- Passing, shooting, tackling, stamina that punishes endless sprinting
+- Goalkeeper AI that holds its line, tracks the ball and dives at close shots; outfield AI that presses, supports and picks passes
+- Passing, shooting, tackling, stamina that punishes endless sprinting, and a ball that rises off the grass on a shot
 - Throw-ins, corners and goal kicks; kick-offs after every goal; half-time with swapped ends; a full-time whistle and result screen
-- A live scoreboard and match clock (two halves, 0' to 90'), an event feed, and a crowd ring that bounces when a goal goes in
+- A live scoreboard and match clock (two halves, 0' to 90'), an event feed, confetti and a crowd ring that bounces when a goal goes in
 - Synthesised sounds only (kick, pass, whistle, goal cheer) — no audio files
 
 ## Layout
 
-- `game/` — the playable game: `index.html` plus `src/` modules, one job each (`config`, `random`, `input`, `ball`, `players`, `match`, `pitch`, `render`, `sound`, `shots`, `main`)
+- `game/` — the playable game: `index.html` plus `src/` modules, one job each (`config`, `rng`, `audio`, `input`, `ball`, `team`, `keeper`, `match`, `render`, `main`)
 - `screenshots/` — renders of the game taken in a desktop browser
 - `main.ts` — the hand-in program (Node 22, standard library only)
 - `vendor/makefun-game.ts` — the kit's dossier library, unchanged

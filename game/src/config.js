@@ -1,92 +1,83 @@
-// Harbour Lights Cup — pitch, teams, timing and tuning constants.
-// One place for every number the rest of the game shares, so a balance
-// change never means hunting through the physics or the AI.
-export const CANVAS_WIDTH = 1280;
-export const CANVAS_HEIGHT = 720;
+// Harbour Lights Cup — pitch, teams and tuning in one place.
+// All coordinates are canvas pixels. The pitch sits inside a 1280x720 canvas
+// with room for the scoreboard above and the event feed below.
 
-// The pitch lives inside the stands; the crowd ring sits outside it.
-export const PITCH = {
-  x: 132,
-  y: 96,
-  width: 1016,
-  height: 528,
-  goalDepth: 26,
-  goalWidth: 168,
-  boxWidth: 150,
-  boxHeight: 300,
-  sixYardWidth: 64,
-  sixYardHeight: 176,
-  centreRadius: 78,
-  spotOffset: 104,
-};
+export const CANVAS = { w: 1280, h: 720 };
+
+// The pitch rectangle. Goals sit outside it, centred on each short side.
+export const PITCH = { x: 140, y: 60, w: 1000, h: 600 };
+export const GOAL = { mouth: 180, depth: 42, post: 5 };
+export const BOX = { penaltyDepth: 110, penaltyHeight: 340, sixDepth: 46, sixHeight: 200 };
+export const SPOT = { penalty: 78, centre: 80, corner: 12 };
+
+export const CENTRE = { x: PITCH.x + PITCH.w / 2, y: PITCH.y + PITCH.h / 2 };
+
+// Match timing: two halves of 120 real seconds, each worth 45 match minutes.
+export const HALF_SECONDS = 120;
+export const CLOCK_RATE = (45 * 60) / HALF_SECONDS; // match-seconds per real second
 
 export const TEAMS = {
-  home: {
-    key: 'home',
+  harbour: {
+    key: 'harbour',
     name: 'Harbour Lights',
     short: 'HAR',
-    shirt: '#e63b2e',
-    shorts: '#ffffff',
-    socks: '#e63b2e',
+    colour: '#d23b2e',
     trim: '#ffffff',
+    // Attacks right in the first half; the second half swaps ends.
     attacksRight: true,
   },
-  away: {
-    key: 'away',
+  dockside: {
+    key: 'dockside',
     name: 'Dockside Rovers',
     short: 'DOC',
-    shirt: '#2563eb',
-    shorts: '#101828',
-    socks: '#2563eb',
-    trim: '#facc15',
+    colour: '#2b5fd9',
+    trim: '#ffffff',
     attacksRight: false,
   },
 };
 
-// A full match is two halves of two real minutes; the clock shows
-// football minutes, so a whole match reads 0' to 90'.
-export const MATCH = {
-  halfRealSeconds: 120,
-  halves: 2,
-  matchMinutesPerHalf: 45,
-  goalCelebrationSeconds: 3.2,
-  halftimeSeconds: 6,
-  restartDelaySeconds: 0.9,
+// Roles, in attack coordinates: x is distance ahead of the own goal line
+// (0 = own goal, PITCH.w = far goal), y is across the pitch, 0 = centre.
+export const ROLES = [
+  { role: 'GK', number: 1, x: 26, y: 0 },
+  { role: 'DF', number: 2, x: 220, y: -120 },
+  { role: 'DF', number: 3, x: 220, y: 120 },
+  { role: 'MF', number: 4, x: 430, y: -150 },
+  { role: 'MF', number: 5, x: 430, y: 150 },
+];
+
+export const PLAYER = {
+  radius: 13,
+  speed: 168,
+  sprint: 228,
+  accel: 950,
+  staminaMax: 100,
+  sprintDrain: 22,
+  staminaRegen: 15,
+  tackleRange: 26,
+  controlRange: 20,
+  kickCooldown: 0.45,
 };
 
-export const PHYSICS = {
-  playerRadius: 13,
-  playerMaxSpeed: 235,
-  playerSprintSpeed: 305,
-  playerAcceleration: 1500,
-  playerFriction: 6.5,
-  ballRadius: 8,
-  ballFriction: 1.15,
-  ballMaxSpeed: 640,
-  gravity: 1500,
-  passSpeed: 430,
-  shotSpeed: 620,
-  shotLift: 420,
-  tackleRadius: 30,
-  dribbleKickSpeed: 170,
-  controlRadius: 26,
-};
-
-export const STAMINA = {
-  max: 100,
-  sprintDrainPerSecond: 26,
-  recoverPerSecond: 15,
-  tiredBelow: 25,
-  tiredSpeedFactor: 0.72,
+export const BALL = {
+  radius: 7,
+  // Rolling friction: velocity decays by this fraction per second.
+  friction: 0.62,
+  // A shot leaves the ground: z rises, then gravity brings it back.
+  gravity: 900,
+  passSpeed: 390,
+  shootSpeed: 640,
+  dribbleGap: 20,
+  maxSpeed: 720,
 };
 
 export const AI = {
-  pressDistance: 150,
-  supportDistance: 220,
-  shootDistance: 330,
-  shootAngle: 0.6,
-  passCooldownSeconds: 1.1,
-  decisionIntervalSeconds: 0.25,
-  keeperReactionDistance: 200,
-  keeperDiveSpeed: 340,
+  // How far ahead of the ball a pressing defender aims.
+  pressLead: 14,
+  // Distance inside which an AI carrier looks to shoot.
+  shootRange: 265,
+  // Distance inside which a pressured carrier looks to pass.
+  passUnderPressure: 60,
+  // How often (per second) an AI carrier re-picks a pass target.
+  decideEvery: 0.35,
 };

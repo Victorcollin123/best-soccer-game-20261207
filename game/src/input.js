@@ -1,102 +1,91 @@
-// Keyboard and mouse state for Harbour Lights Cup.
-// Movement is WASD or the arrow keys; Space or J passes, K or Shift
-// shoots, the mouse click passes toward the pointer. The game reads
-// only this module's snapshot, never raw DOM events.
-const KEY_ALIASES = {
-  KeyW: 'up',
-  ArrowUp: 'up',
-  KeyS: 'down',
-  ArrowDown: 'down',
-  KeyA: 'left',
-  ArrowLeft: 'left',
-  KeyD: 'right',
-  ArrowRight: 'right',
-  Space: 'pass',
-  KeyJ: 'pass',
-  KeyK: 'shoot',
-  ShiftLeft: 'sprint',
-  ShiftRight: 'sprint',
-  KeyR: 'restart',
-  Enter: 'confirm',
-  Escape: 'pause',
-};
+// Harbour Lights Cup — keyboard and pointer state, with edge detection
+// (pressed this frame) so one tap is one pass, one shot, one restart.
 
-export function createInput(canvas) {
-  const held = new Set();
+const GAME_KEYS = [
+  'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight',
+  'KeyW', 'KeyA', 'KeyS', 'KeyD',
+  'Space', 'KeyK', 'KeyJ', 'KeyR', 'ShiftLeft', 'ShiftRight', 'Escape', 'Enter',
+  'Tab',
+];
+
+export function makeInput(canvas) {
+  const down = new Set();
   const pressed = new Set();
-  const pointer = { x: 0, y: 0, clicked: false, clickedAt: { x: 0, y: 0 } };
+  let pointer = { x: 0, y: 0, inside: false };
+  let clicked = null;
+  let lastActivity = 0;
 
-  function actionForEvent(event) {
-    return KEY_ALIASES[event.code] ?? null;
+  function noteActivity() {
+    lastActivity = performance.now();
   }
 
-  function onKeyDown(event) {
-    const action = actionForEvent(event);
-    if (!action) return;
-    if (['up', 'down', 'left', 'right', 'pass', 'shoot'].includes(action)) {
-      event.preventDefault();
-    }
-    if (!held.has(action)) pressed.add(action);
-    held.add(action);
+  function onKeyDown(e) {
+    if (!GAME_KEYS.includes(e.code)) return;
+    e.preventDefault();
+    noteActivity();
+    if (!down.has(e.code)) pressed.add(e.code);
+    down.add(e.code);
   }
 
-  function onKeyUp(event) {
-    const action = actionForEvent(event);
-    if (action) held.delete(action);
+  function onKeyUp(e) {
+    down.delete(e.code);
   }
 
-  function canvasPoint(event) {
+  function onMove(e) {
     const rect = canvas.getBoundingClientRect();
-    return {
-      x: (event.clientX - rect.left) * (canvas.width / rect.width),
-      y: (event.clientY - rect.top) * (canvas.height / rect.height),
+    pointer = {
+      x: (e.clientX - rect.left) * (canvas.width / rect.width),
+      y: (e.clientY - rect.top) * (canvas.height / rect.height),
+      inside: true,
     };
   }
 
-  function onPointerMove(event) {
-    const point = canvasPoint(event);
-    pointer.x = point.x;
-    pointer.y = point.y;
-  }
-
-  function onPointerDown(event) {
-    const point = canvasPoint(event);
-    pointer.x = point.x;
-    pointer.y = point.y;
-    pointer.clicked = true;
-    pointer.clickedAt = point;
+  function onDown(e) {
+    noteActivity();
+    onMove(e);
+    clicked = { x: pointer.x, y: pointer.y };
   }
 
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
-  canvas.addEventListener('pointermove', onPointerMove);
-  canvas.addEventListener('pointerdown', onPointerDown);
+  canvas.addEventListener('pointermove', onMove);
+  canvas.addEventListener('pointerdown', onDown);
+  canvas.addEventListener('pointerleave', () => { pointer.inside = false; });
 
   return {
-    isHeld(action) {
-      return held.has(action);
-    },
-    wasPressed(action) {
-      return pressed.has(action);
-    },
-    movementVector() {
-      let x = 0;
-      let y = 0;
-      if (held.has('left')) x -= 1;
-      if (held.has('right')) x += 1;
-      if (held.has('up')) y -= 1;
-      if (held.has('down')) y += 1;
-      if (x !== 0 && y !== 0) {
-        const length = Math.hypot(x, y);
-        x /= length;
-        y /= length;
-      }
+    // Movement axis, -1..1 on each axis, from WASD or the arrow keys.
+    axis() {
+      const x = (down.has('KeyD') || down.has('ArrowRight') ? 1 : 0)
+        - (down.has('KeyA') || down.has('ArrowLeft') ? 1 : 0);
+      const y = (down.has('KeyS') || down.has('ArrowDown') ? 1 : 0)
+        - (down.has('KeyW') || down.has('ArrowUp') ? 1 : 0);
       return { x, y };
     },
-    pointer,
+    sprinting() {
+      return down.has('ShiftLeft') || down.has('ShiftRight');
+    },
+    // True only on the frame the key went down.
+    wasPressed(code) {
+      return pressed.has(code);
+    },
+    anyKeyPressed() {
+      return pressed.size > 0 || clicked !== null;
+    },
+    pointer() {
+      return pointer;
+    },
+    // The last click position, if one happened this frame.
+    takeClick() {
+      const c = clicked;
+      clicked = null;
+      return c;
+    },
+    idleSeconds() {
+      return (performance.now() - lastActivity) / 1000;
+    },
+    // Call at the end of each frame: edges live for exactly one frame.
     endFrame() {
       pressed.clear();
-      pointer.clicked = false;
     },
   };
 }
