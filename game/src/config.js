@@ -1,83 +1,88 @@
-// Harbour Lights Cup — pitch, teams and tuning in one place.
-// All coordinates are canvas pixels. The pitch sits inside a 1280x720 canvas
-// with room for the scoreboard above and the event feed below.
+// Harbour Lights Cup — pitch, timing and tuning constants.
+// One file holds every number the rest of the game shares, so a tweak
+// to pace, size or match length lands in exactly one place.
 
-export const CANVAS = { w: 1280, h: 720 };
+export const CANVAS_W = 1280;
+export const CANVAS_H = 720;
 
-// The pitch rectangle. Goals sit outside it, centred on each short side.
-export const PITCH = { x: 140, y: 60, w: 1000, h: 600 };
-export const GOAL = { mouth: 180, depth: 42, post: 5 };
-export const BOX = { penaltyDepth: 110, penaltyHeight: 340, sixDepth: 46, sixHeight: 200 };
-export const SPOT = { penalty: 78, centre: 80, corner: 12 };
+// The playing area inside the canvas margins (stands + scoreboard live outside it).
+export const PITCH = {
+  left: 70,
+  right: 1210,
+  top: 104,
+  bottom: 616,
+  // Goal mouths: the gap in each end line the ball can cross for a goal.
+  goalTop: 292,
+  goalBottom: 428,
+  goalDepth: 30,
+};
 
-export const CENTRE = { x: PITCH.x + PITCH.w / 2, y: PITCH.y + PITCH.h / 2 };
+export const GOAL = {
+  // How far a goal sits behind its line, and the post thickness.
+  depth: 30,
+  post: 6,
+};
 
-// Match timing: two halves of 120 real seconds, each worth 45 match minutes.
-export const HALF_SECONDS = 120;
-export const CLOCK_RATE = (45 * 60) / HALF_SECONDS; // match-seconds per real second
+// A full match is 90 match-minutes; one real second plays one match-minute,
+// so a whole game fits in about a minute and a half of real time.
+export const MATCH_MINUTES = 90;
+export const SECONDS_PER_MINUTE = 1;
+export const HALF_MINUTES = 45;
 
-export const TEAMS = {
-  harbour: {
-    key: 'harbour',
+export const PLAYER_R = 13;
+export const BALL_R = 7;
+
+// Movement, in pixels per second at 60fps-friendly units.
+export const WALK_SPEED = 165;
+export const SPRINT_SPEED = 235;
+export const KEEPER_SPEED = 185;
+export const BALL_FRICTION = 0.985; // per frame at 60fps
+export const BALL_MAX_SPEED = 780;
+export const DRIBBLE_OFFSET = 20; // ball sits this far ahead of its owner
+export const CONTROL_RADIUS = 26; // owner gains the ball inside this range
+export const TACKLE_RADIUS = 20;
+export const PASS_SPEED = 520;
+export const SHOT_SPEED = 860;
+
+// Stamina: sprinting drains it, standing still or jogging restores it.
+// Below 25 stamina a player can no longer sprint and moves slower.
+export const STAMINA_MAX = 100;
+export const STAMINA_DRAIN = 22; // per second of sprinting
+export const STAMINA_REGEN = 9; // per second while not sprinting
+export const STAMINA_SPRINT_FLOOR = 25;
+export const TIRED_SPEED_FACTOR = 0.72;
+
+// Goal celebration and restart pauses, in real seconds.
+export const GOAL_PAUSE = 2.6;
+export const HALF_PAUSE = 3.5;
+export const RESTART_PAUSE = 1.1;
+
+export const TEAMS = [
+  {
     name: 'Harbour Lights',
     short: 'HAR',
-    colour: '#d23b2e',
-    trim: '#ffffff',
-    // Attacks right in the first half; the second half swaps ends.
+    kit: '#0f766e',
+    kitTrim: '#f8fafc',
+    socks: '#0f766e',
+    // Attacks the right-hand goal in the first half.
     attacksRight: true,
   },
-  dockside: {
-    key: 'dockside',
+  {
     name: 'Dockside Rovers',
     short: 'DOC',
-    colour: '#2b5fd9',
-    trim: '#ffffff',
+    kit: '#c2410c',
+    kitTrim: '#1e293b',
+    socks: '#c2410c',
     attacksRight: false,
   },
-};
-
-// Roles, in attack coordinates: x is distance ahead of the own goal line
-// (0 = own goal, PITCH.w = far goal), y is across the pitch, 0 = centre.
-export const ROLES = [
-  { role: 'GK', number: 1, x: 26, y: 0 },
-  { role: 'DF', number: 2, x: 220, y: -120 },
-  { role: 'DF', number: 3, x: 220, y: 120 },
-  { role: 'MF', number: 4, x: 430, y: -150 },
-  { role: 'MF', number: 5, x: 430, y: 150 },
 ];
 
-export const PLAYER = {
-  radius: 13,
-  speed: 168,
-  sprint: 228,
-  accel: 950,
-  staminaMax: 100,
-  sprintDrain: 22,
-  staminaRegen: 15,
-  tackleRange: 26,
-  controlRange: 20,
-  kickCooldown: 0.45,
-};
-
-export const BALL = {
-  radius: 7,
-  // Rolling friction: velocity decays by this fraction per second.
-  friction: 0.62,
-  // A shot leaves the ground: z rises, then gravity brings it back.
-  gravity: 900,
-  passSpeed: 390,
-  shootSpeed: 640,
-  dribbleGap: 20,
-  maxSpeed: 720,
-};
-
-export const AI = {
-  // How far ahead of the ball a pressing defender aims.
-  pressLead: 14,
-  // Distance inside which an AI carrier looks to shoot.
-  shootRange: 265,
-  // Distance inside which a pressured carrier looks to pass.
-  passUnderPressure: 60,
-  // How often (per second) an AI carrier re-picks a pass target.
-  decideEvery: 0.35,
-};
+// Formation spots, as fractions of the pitch (x from own goal to enemy goal,
+// y across the width). Five players a side: keeper, two defenders, two forwards.
+export const FORMATION = [
+  { role: 'GK', x: 0.04, y: 0.5 },
+  { role: 'DF', x: 0.26, y: 0.28 },
+  { role: 'DF', x: 0.26, y: 0.72 },
+  { role: 'FW', x: 0.55, y: 0.32 },
+  { role: 'FW', x: 0.55, y: 0.68 },
+];

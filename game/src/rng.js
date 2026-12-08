@@ -1,8 +1,8 @@
-// Harbour Lights Cup — a tiny seeded random source, so a demo match can be
-// replayed from one number and the kick-off coin toss stays fair.
+// Harbour Lights Cup — a small seeded random source so the demo match
+// plays the same way every time it is watched, while live play still
+// gets fresh chaos from a time-based seed.
 
-// mulberry32: small, fast, deterministic for a given seed.
-export function makeRng(seed) {
+export function mulberry32(seed) {
   let a = seed >>> 0;
   return function next() {
     a |= 0;
@@ -13,14 +13,25 @@ export function makeRng(seed) {
   };
 }
 
-export function pick(rng, items) {
-  return items[Math.floor(rng() * items.length)];
-}
-
-export function range(rng, min, max) {
-  return min + rng() * (max - min);
-}
-
-export function jitter(rng, amount) {
-  return (rng() * 2 - 1) * amount;
+export function makeRng(seed) {
+  const next = mulberry32(seed);
+  return {
+    next,
+    // A number in [min, max).
+    range(min, max) {
+      return min + next() * (max - min);
+    },
+    // An integer in [min, max] inclusive.
+    int(min, max) {
+      return min + Math.floor(next() * (max - min + 1));
+    },
+    // One element of an array.
+    pick(list) {
+      return list[Math.floor(next() * list.length)];
+    },
+    // True with probability p.
+    chance(p) {
+      return next() < p;
+    },
+  };
 }

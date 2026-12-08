@@ -1,18 +1,16 @@
-// A tiny static server for game/ (Node 22, standard library only), so
-// the entry can be played locally without a build step:
-// `node serve.ts` serves game/ on http://localhost:8080
-// (or `node serve.ts --port 8137` for another port).
-import { createReadStream, statSync } from 'node:fs';
+// Harbour Lights Cup — serve game/ locally for play-testing.
+//   node serve.ts
+// then open http://localhost:8080 in a desktop browser.
+
 import { createServer } from 'node:http';
-import { extname, join, normalize, resolve, sep } from 'node:path';
+import { readFile } from 'node:fs/promises';
+import { join, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-const root = resolve(fileURLToPath(new URL('./game', import.meta.url)));
-const portArg = process.argv.indexOf('--port');
-const wanted = portArg === -1 ? 8080 : Number(process.argv[portArg + 1]);
-const port = Number.isInteger(wanted) && wanted > 0 && wanted < 65536 ? wanted : 8080;
+const here = fileURLToPath(new URL('.', import.meta.url));
+const root = join(here, 'game');
 
-const MIME: Record<string, string> = {
+const TYPES = {
   '.html': 'text/html; charset=utf-8',
   '.js': 'text/javascript; charset=utf-8',
   '.mjs': 'text/javascript; charset=utf-8',
@@ -21,39 +19,28 @@ const MIME: Record<string, string> = {
   '.png': 'image/png',
   '.jpg': 'image/jpeg',
   '.jpeg': 'image/jpeg',
+  '.svg': 'image/svg+xml',
 };
 
-createServer((req, res) => {
-  const url = new URL(req.url ?? '/', 'http://localhost');
-  let path = url.pathname;
+const server = createServer(async (req, res) => {
   try {
-    path = decodeURIComponent(path);
+    const path = decodeURIComponent(new URL(req.url, 'http://localhost').pathname);
+    const file = path === '/' ? 'index.html' : path.replace(/^\/+/, '');
+    const target = join(root, file);
+    if (!target.startsWith(root)) {
+      res.writeHead(403);
+      res.end('forbidden');
+      return;
+    }
+    const data = await readFile(target);
+    res.writeHead(200, { 'content-type': TYPES[extname(target)] ?? 'application/octet-stream' });
+    res.end(data);
   } catch {
-    res.writeHead(400).end('bad request');
-    return;
+    res.writeHead(404);
+    res.end('not found');
   }
-  if (path.endsWith('/')) path += 'index.html';
-  const file = resolve(join(root, normalize(path)));
-  if (file !== root && !file.startsWith(root + sep)) {
-    res.writeHead(403).end('forbidden');
-    return;
-  }
-  let stat;
-  try {
-    stat = statSync(file);
-  } catch {
-    res.writeHead(404).end('not found');
-    return;
-  }
-  if (!stat.isFile()) {
-    res.writeHead(404).end('not found');
-    return;
-  }
-  res.writeHead(200, {
-    'content-type': MIME[extname(file)] ?? 'application/octet-stream',
-    'content-length': stat.size,
-  });
-  createReadStream(file).pipe(res);
-}).listen(port, () => {
-  console.log(`Harbour Lights Cup served at http://localhost:${port}`);
+});
+
+server.listen(8080, () => {
+  console.log('Harbour Lights Cup at http://localhost:8080');
 });

@@ -1,114 +1,122 @@
-// Harbour Lights Cup — every sound is synthesised with WebAudio.
-// No audio files ship with the game, so nothing is fetched at run time.
+// Harbour Lights Cup — every sound is synthesized with WebAudio:
+// a thump for a kick, a two-tone whistle for restarts, and a swell of
+// filtered noise for the crowd when a goal goes in. No audio files ship.
 
-export function makeAudio() {
+export function createAudio() {
   let ctx = null;
-  let cheerGain = null;
+  let master = null;
+  let crowdGain = null;
+  let crowdNodes = null;
 
-  // The browser only lets audio start after a gesture; calling ensure()
-  // from a key or pointer handler is what unlocks it.
   function ensure() {
-    if (!ctx) {
-      const AC = window.AudioContext || window.webkitAudioContext;
-      if (!AC) return null;
-      ctx = new AC();
+    if (ctx) {
+      if (ctx.state === 'suspended') ctx.resume().catch(() => {});
+      return true;
     }
-    if (ctx.state === 'suspended') void ctx.resume();
-    return ctx;
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return false;
+      ctx = new AC();
+      master = ctx.createGain();
+      master.gain.value = 0.5;
+      master.connect(ctx.destination);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
-  function tone(freq, dur, type, vol, slideTo) {
-    const c = ensure();
-    if (!c) return;
-    const osc = c.createOscillator();
-    const gain = c.createGain();
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, c.currentTime);
-    if (slideTo) osc.frequency.exponentialRampToValueAtTime(slideTo, c.currentTime + dur);
-    gain.gain.setValueAtTime(vol, c.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
-    osc.connect(gain).connect(c.destination);
-    osc.start();
-    osc.stop(c.currentTime + dur + 0.02);
-  }
-
-  function noise(dur, vol, filterFreq) {
-    const c = ensure();
-    if (!c) return;
-    const len = Math.floor(c.sampleRate * dur);
-    const buf = c.createBuffer(1, len, c.sampleRate);
-    const data = buf.getChannelData(0);
-    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
-    const src = c.createBufferSource();
-    src.buffer = buf;
-    const filter = c.createBiquadFilter();
-    filter.type = 'bandpass';
-    filter.frequency.value = filterFreq;
-    filter.Q.value = 0.8;
-    const gain = c.createGain();
-    gain.gain.setValueAtTime(vol, c.currentTime);
-    gain.gain.exponentialRampToValueAtTime(0.001, c.currentTime + dur);
-    src.connect(filter).connect(gain).connect(c.destination);
-    src.start();
+  function tone(freq, dur, type, vol, when = 0) {
+    if (!ensure()) return;
+    const t = ctx.currentTime + when;
+    const o = ctx.createOscillator();
+    const g = ctx.createGain();
+    o.type = type;
+    o.frequency.value = freq;
+    g.gain.setValueAtTime(vol, t);
+    g.gain.exponentialRampToValueAtTime(0.001, t + dur);
+    o.connect(g);
+    g.connect(master);
+    o.start(t);
+    o.stop(t + dur + 0.05);
   }
 
   return {
     unlock() {
       ensure();
     },
-    // A boot hitting the ball: low thump plus a short noise crack.
     kick(power = 1) {
-      tone(150 + 60 * power, 0.09, 'sine', 0.5);
-      noise(0.06, 0.25 * power, 900);
+      tone(140 + power * 60, 0.09, 'sine', 0.5 * power);
+      tone(70, 0.12, 'triangle', 0.35 * power);
     },
-    pass() {
-      tone(320, 0.06, 'triangle', 0.22, 240);
-    },
-    // Two blasts for a goal, one for half-time, three for full-time.
     whistle(blasts = 1) {
-      const c = ensure();
-      if (!c) return;
       for (let i = 0; i < blasts; i++) {
-        const t = c.currentTime + i * 0.45;
-        const osc = c.createOscillator();
-        const gain = c.createGain();
-        osc.type = 'square';
-        osc.frequency.setValueAtTime(2350, t);
-        osc.frequency.setValueAtTime(2150, t + 0.12);
-        osc.frequency.setValueAtTime(2350, t + 0.24);
-        gain.gain.setValueAtTime(0.0001, t);
-        gain.gain.linearRampToValueAtTime(0.12, t + 0.03);
-        gain.gain.setValueAtTime(0.12, t + 0.3);
-        gain.gain.exponentialRampToValueAtTime(0.001, t + 0.38);
-        osc.connect(gain).connect(c.destination);
-        osc.start(t);
-        osc.stop(t + 0.4);
+        tone(2350, 0.16, 'square', 0.12, i * 0.22);
+        tone(2480, 0.16, 'square', 0.08, i * 0.22);
       }
     },
-    // The crowd: a rising wash of noise that hangs for a second.
+    longWhistle() {
+      tone(2350, 0.7, 'square', 0.12);
+      tone(2480, 0.7, 'square', 0.08);
+    },
     cheer() {
-      const c = ensure();
-      if (!c) return;
-      const len = Math.floor(c.sampleRate * 1.4);
-      const buf = c.createBuffer(1, len, c.sampleRate);
-      const data = buf.getChannelData(0);
-      for (let i = 0; i < len; i++) {
-        const env = Math.min(1, i / (c.sampleRate * 0.15)) * (1 - i / len);
-        data[i] = (Math.random() * 2 - 1) * env;
+      if (!ensure()) return;
+      // A swell of filtered noise: the crowd going up for a goal.
+      const dur = 2.2;
+      const buffer = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) {
+        data[i] = (Math.random() * 2 - 1) * (1 - i / data.length);
       }
-      const src = c.createBufferSource();
-      src.buffer = buf;
-      const filter = c.createBiquadFilter();
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      const filter = ctx.createBiquadFilter();
       filter.type = 'bandpass';
-      filter.frequency.value = 1100;
-      filter.Q.value = 0.5;
-      cheerGain = c.createGain();
-      cheerGain.gain.value = 0.5;
-      src.connect(filter).connect(cheerGain).connect(c.destination);
+      filter.frequency.value = 900;
+      filter.Q.value = 0.6;
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, ctx.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.5, ctx.currentTime + 0.25);
+      g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + dur);
+      src.connect(filter);
+      filter.connect(g);
+      g.connect(master);
       src.start();
+      this.startCrowdBed();
     },
-    click() {
-      tone(660, 0.05, 'triangle', 0.15);
+    startCrowdBed() {
+      if (!ensure() || crowdNodes) return;
+      const dur = 6;
+      const buffer = ctx.createBuffer(1, ctx.sampleRate * dur, ctx.sampleRate);
+      const data = buffer.getChannelData(0);
+      for (let i = 0; i < data.length; i++) data[i] = Math.random() * 2 - 1;
+      const src = ctx.createBufferSource();
+      src.buffer = buffer;
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 320;
+      crowdGain = ctx.createGain();
+      crowdGain.gain.value = 0.05;
+      src.connect(filter);
+      filter.connect(crowdGain);
+      crowdGain.connect(master);
+      src.start();
+      crowdNodes = { src };
+    },
+    setCrowd(level) {
+      if (crowdGain) crowdGain.gain.value = 0.03 + level * 0.1;
+    },
+    stopCrowd() {
+      if (crowdNodes) {
+        try {
+          crowdNodes.src.stop();
+        } catch {
+          /* already stopped */
+        }
+        crowdNodes = null;
+        crowdGain = null;
+      }
     },
   };
 }

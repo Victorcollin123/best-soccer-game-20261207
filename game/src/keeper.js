@@ -1,107 +1,90 @@
-// Harbour Lights Cup — goalkeeper AI: hold the line, track the ball,
-// dive at close shots, collect loose balls in the box and play them out.
+// Harbour Lights Cup — the goalkeeper.
+// It holds the line, shuffles with the ball, rushes a loose ball near
+// the box, and smothers a shot it can reach instead of watching it in.
 
-import { BALL, GOAL, PITCH, PLAYER } from './config.js';
+import { PITCH, KEEPER_SPEED, CONTROL_RADIUS } from './config.js';
+import { kickBall } from './team.js';
 
-function clamp(v, lo, hi) {
-  return Math.max(lo, Math.min(hi, v));
+function clamp(v, min, max) {
+  return Math.max(min, Math.min(max, v));
 }
 
-function dist(ax, ay, bx, by) {
-  return Math.hypot(ax - bx, ay - by);
-}
+export function updateKeeper(keeper, world, dt) {
+  const ball = world.ball;
+  const team = world.teams[keeper.teamIdx];
+  const ownGoalX = team.attacksRight ? PITCH.left : PITCH.right;
+  const inward = team.attacksRight ? 1 : -1;
+  const lineX = ownGoalX + inward * 16;
+  const mouthMid = (PITCH.goalTop + PITCH.goalBottom) / 2;
 
-// The keeper's base spot: on the line between the goal centre and the
-// ball, a step off the line, so they always cover the most goal.
-export function keeperBase(keeper, ball) {
-  const goalX = keeper.goalX;
-  const goalY = PITCH.y + PITCH.h / 2;
-  const t = 0.12;
-  const x = goalX + (ball.x - goalX) * t * keeper.goalDir;
-  const y = goalY + (ball.y - goalY) * 0.32;
-  const minX = Math.min(goalX, goalX + keeper.goalDir * 60);
-  const maxX = Math.max(goalX, goalX + keeper.goalDir * 60);
-  return {
-    x: clamp(x, minX, maxX),
-    y: clamp(y, goalY - GOAL.mouth / 2 - 10, goalY + GOAL.mouth / 2 + 10),
-  };
-}
-
-// Is this shot heading into the keeper's goal? A straight-line test from
-// the ball's velocity against the goal mouth.
-export function shotOnTarget(ball, goalX, goalDir) {
-  const moving = ball.vx * goalDir > 120;
-  if (!moving) return null;
-  const timeToLine = (goalX - ball.x) / ball.vx;
-  if (timeToLine < 0 || timeToLine > 0.9) return null;
-  const yAtLine = ball.y + ball.vy * timeToLine;
-  const goalY = PITCH.y + PITCH.h / 2;
-  if (Math.abs(yAtLine - goalY) > GOAL.mouth / 2 + 8) return null;
-  return { y: yAtLine, time: timeToLine };
-}
-
-// Steer the keeper. When a shot is on target and close, the keeper dives:
-// a burst of speed toward the ball's line-crossing point. Otherwise they
-// shuffle to their base spot, and come off the line for a slow ball in
-// the box.
-export function keeperSteer(k, ball, dt) {
-  const threat = shotOnTarget(ball, k.goalX, k.goalDir);
-  if (threat && threat.time < 0.55) {
-    const tx = k.goalX + k.goalDir * 14;
-    const ty = threat.y;
-    const dx = tx - k.x;
-    const dy = ty - k.y;
-    const d = Math.hypot(dx, dy) || 1;
-    const dive = 330;
-    k.vx = (dx / d) * dive;
-    k.vy = (dy / d) * dive;
-    k.diving = true;
-    return;
-  }
-  k.diving = false;
-  const speed = Math.hypot(ball.vx, ball.vy);
-  const boxDepth = 120;
-  const inBox = Math.abs(ball.x - k.goalX) < boxDepth
-    && Math.abs(ball.y - (PITCH.y + PITCH.h / 2)) < 170;
-  let target;
-  if (!ball.owner && inBox && speed < 200) {
-    // A slow ball in the box is the keeper's: come and collect it.
-    target = { x: ball.x, y: ball.y };
-  } else {
-    target = keeperBase(k, ball);
-  }
-  const dx = target.x - k.x;
-  const dy = target.y - k.y;
-  const d = Math.hypot(dx, dy);
-  if (d < 5) {
-    k.vx *= Math.max(0, 1 - 8 * dt);
-    k.vy *= Math.max(0, 1 - 8 * dt);
-    return;
-  }
-  const top = 195;
-  k.vx += (dx / d) * PLAYER.accel * dt;
-  k.vy += (dy / d) * PLAYER.accel * dt;
-  const sp = Math.hypot(k.vx, k.vy);
-  if (sp > top) {
-    k.vx = (k.vx / sp) * top;
-    k.vy = (k.vy / sp) * top;
-  }
-}
-
-// After collecting the ball, the keeper holds it a beat, then plays it
-// out to the furthest open team-mate up the pitch.
-export function keeperDistribution(k, mates) {
-  let best = null;
-  let bestX = -Infinity;
-  for (const m of mates) {
-    if (m.role === 'GK') continue;
-    const ahead = m.x * k.goalDir;
-    if (ahead > bestX) {
-      bestX = ahead;
-      best = m;
+  // The ball is owned by the keeper: hold it a beat, then clear it wide.
+  if (ball.owner === keeper) {
+    keeper.holdT = (keeper.holdT || 0) + dt;
+    keeper.x = lineX;
+    keeper.y += (mouthMid - keeper.y) * dt * 2;
+    if (keeper.holdT > 0.7) {
+      keeper.holdT = 0;
+      const mates = team.players.filter((p) => p.role !== 'GK');
+      const wide = mates.reduce((a, b) =>
+        (Math.abs(a.y - mouthMid) > Math.abs(b.y - mouthMid) ? a : b));
+      kickBall(world, keeper, wide.x, wide.y, 480, 60);
     }
+    return;
   }
-  return best;
-}
+  keeper.holdT = 0;
 
-export { BALL };
+  const distBall = Math.hypot(ball.x - keeper.x, ball.y - keeper.y);
+  const ballComing = ball.owner === null && Math.sign(ball.vx) === -inward && Math.abs(ball.vx) > 120;
+  const danger = distBall < 190 || (ballComing && distBall < 320);
+
+  // A hard shot buys the keeper a reaction beat: it holds the line for a
+  // fraction of a second before it can rush, so a well-placed shot scores.
+  const shotSpeed = Math.hypot(ball.vx, ball.vy);
+  if (ballComing && shotSpeed > 600 && (keeper.reactT === undefined || keeper.reactT <= 0)) {
+    keeper.reactT = 0.16;
+  }
+  if (keeper.reactT > 0) {
+    keeper.reactT -= dt;
+    keeper.x += (lineX - keeper.x) * Math.min(1, dt * 6);
+    keeper.y += (clamp(mouthMid + (ball.y - mouthMid) * 0.45, PITCH.goalTop + 6, PITCH.goalBottom - 6) - keeper.y) * Math.min(1, dt * 6);
+    keeper.x = clamp(keeper.x, PITCH.left - 26, PITCH.right + 26);
+    keeper.y = clamp(keeper.y, PITCH.top - 10, PITCH.bottom + 10);
+    return;
+  }
+
+  if (danger && (!ball.owner || ball.owner.teamIdx !== keeper.teamIdx)) {
+    // Rush the ball: cut it out before it reaches the mouth.
+    const tx = ball.x + ball.vx * 0.22;
+    const ty = clamp(ball.y + ball.vy * 0.22, PITCH.goalTop - 30, PITCH.goalBottom + 30);
+    const dx = tx - keeper.x;
+    const dy = ty - keeper.y;
+    const d = Math.hypot(dx, dy) || 1;
+    const speed = KEEPER_SPEED * 1.15;
+    keeper.vx = (dx / d) * speed;
+    keeper.vy = (dy / d) * speed;
+    keeper.x += keeper.vx * dt;
+    keeper.y += keeper.vy * dt;
+    // Smother it: a ball the keeper reaches becomes its own.
+    if (distBall < CONTROL_RADIUS) {
+      ball.owner = keeper;
+      ball.vx = 0;
+      ball.vy = 0;
+      ball.vz = 0;
+      ball.z = 0;
+      ball.lastTouch = keeper.teamIdx;
+    }
+  } else {
+    // Hold the line, tracking the ball across the mouth.
+    const wantY = clamp(
+      mouthMid + (ball.y - mouthMid) * 0.45,
+      PITCH.goalTop + 6,
+      PITCH.goalBottom - 6,
+    );
+    keeper.x += (lineX - keeper.x) * Math.min(1, dt * 6);
+    keeper.y += (wantY - keeper.y) * Math.min(1, dt * 6);
+    keeper.vx = 0;
+    keeper.vy = 0;
+  }
+  keeper.x = clamp(keeper.x, PITCH.left - 26, PITCH.right + 26);
+  keeper.y = clamp(keeper.y, PITCH.top - 10, PITCH.bottom + 10);
+}
